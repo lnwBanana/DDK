@@ -57,6 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import coil.compose.AsyncImage
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.ContentScale
 
 private val SECTION_RE = Regex("^\\d+(:\\d+){0,2}(\\.\\d+)?-\\d+(:\\d+){0,2}(\\.\\d+)?$")
 private val URL_RE = Regex("https?://\\S+")
@@ -90,6 +94,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
@@ -112,6 +117,8 @@ fun Screen(shared: MutableState<String>) {
     var mode by remember { mutableStateOf(Mode.VIDEO_BEST) }
     var section by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
+    var picks by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
 
     // ลิงก์ที่มาจากปุ่ม Share
     LaunchedEffect(shared.value) {
@@ -222,9 +229,36 @@ fun Screen(shared: MutableState<String>) {
                             }
                         },
                     ) { Text("เพิ่มลงคิวโหลด") }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !loading,
+                        onClick = {
+                            val u = findUrls(text).firstOrNull()
+                            if (u == null) scope.launch { snack.showSnackbar("ไม่เจอลิงก์") }
+                            else scope.launch {
+                                loading = true
+                                picks = emptyList()
+                                val r = withContext(Dispatchers.IO) { runCatching { Media.load(ctx, u) } }
+                                loading = false
+                                r.onSuccess { picks = it }
+                                    .onFailure { snack.showSnackbar((it.message ?: "ดึงรายการไม่สำเร็จ").take(200)) }
+                            }
+                        },
+                    ) { Text(if (loading) "กำลังดึง…" else "ดูรูป / เลือกขนาด") }
                 }
             }
 
+            items(picks) { p ->
+                PickCard(p) { o ->
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { runCatching { Media.save(ctx, o) } }
+                        snack.showSnackbar(
+                            if (r.isSuccess) "บันทึกแล้ว → Download/GetIt/Images"
+                            else "โหลดไม่สำเร็จ: ${r.exceptionOrNull()?.message}".take(200),
+                        )
+                    }
+                }
+            }
             items(jobs.reversed(), key = { it.id }) { j -> JobCard(j) }
         }
     }
@@ -265,4 +299,33 @@ private fun stateLabel(s: State) = when (s) {
     State.DONE -> "เสร็จแล้ว"
     State.FAILED -> "ไม่สำเร็จ"
     State.CANCELED -> "ยกเลิก"
+}
+
+@Composable
+fun PickCard(item: Item, onSave: (Opt) -> Unit) {
+    var sel by remember { mutableStateOf(item.opts.first()) }
+    var open by remember { mutableStateOf(false) }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AsyncImage(
+                model = item.thumb,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+            )
+            Box {
+                OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(sel.label + "  ▾")
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    item.opts.forEach { o ->
+                        DropdownMenuItem(text = { Text(o.label) }, onClick = { sel = o; open = false })
+                    }
+                }
+            }
+            Button(onClick = { onSave(sel) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (item.video) "ดาวน์โหลดวิดีโอ" else "ดาวน์โหลดภาพ")
+            }
+        }
+    }
 }
