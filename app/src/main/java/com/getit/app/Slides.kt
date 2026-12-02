@@ -43,6 +43,28 @@ private fun durText(sec: Double): String {
     return "%d:%02d".format(t / 60, t % 60)
 }
 
+/** ตัวเลือกของคลิปหนึ่งอัน: ความละเอียดที่คลิปนั้นมีจริง + ภาพปก + เสียง */
+private data class Choice(val label: String, val mode: Mode, val height: Int)
+
+/** ความละเอียดที่คลิปมี (สูง→ต่ำ) */
+private fun resList(item: Item, viaYtdlp: Boolean): List<Int> =
+    if (viaYtdlp) {
+        item.opts.mapNotNull { it.label.removeSuffix("p").toIntOrNull() }
+    } else {
+        item.opts.map { Media.resOf(it) }.filter { it > 0 }.distinct().sortedDescending()
+    }
+
+private fun choicesOf(item: Item, viaYtdlp: Boolean): List<Choice> {
+    val res = resList(item, viaYtdlp)
+    return buildList {
+        add(Choice("แนะนำ • ชัดสุด" + (res.firstOrNull()?.let { " ${it}p" } ?: "") + " + เสียง", Mode.VIDEO_BEST, 0))
+        res.drop(1).forEach { add(Choice("${it}p + เสียง", Mode.VIDEO_BEST, it)) }
+        add(Choice("เฉพาะภาพปก", Mode.IMAGE_ONLY, 0))
+        add(Choice(Mode.MP3.label, Mode.MP3, 0))
+        add(Choice(Mode.WAV.label, Mode.WAV, 0))
+    }
+}
+
 /**
  * หน้าสไลด์ผลลัพธ์ของลิงก์เดียว: ปัดดูทีละรายการ เห็นว่าเป็นคลิปหรือรูป และสถานะการโหลดของแต่ละอัน
  */
@@ -60,7 +82,7 @@ fun SessionScreen(
     val items = a.items
 
     val jobIds = remember { mutableStateMapOf<Int, Long>() }
-    val modes = remember { mutableStateMapOf<Int, Mode>() }
+    val picks = remember { mutableStateMapOf<Int, Int>() }
     val sizes = remember { mutableStateMapOf<Int, Int>() }
     val trimmed = remember { mutableStateMapOf<Int, String>() }
     var trimIdx by remember { mutableStateOf<Int?>(null) }
@@ -68,26 +90,29 @@ fun SessionScreen(
 
     BackHandler(enabled = trimIdx != null) { trimIdx = null }
 
-    fun modeOf(i: Int) = modes[i] ?: defaultMode
+    fun choicesFor(i: Int) = choicesOf(items[i], a.viaYtdlp)
+
+    // ตัวเลือกที่เลือกอยู่ของแต่ละอัน (ค่าเริ่มต้นตามรูปแบบที่เลือกไว้หน้าหลัก ไม่งั้น = แนะนำ)
+    fun pickOf(i: Int): Int =
+        picks[i] ?: choicesFor(i).indexOfFirst { it.mode == defaultMode && it.height == 0 }.coerceAtLeast(0)
 
     fun jobOf(i: Int): Job? = jobIds[i]?.let { id -> jobs.firstOrNull { it.id == id } }
 
     fun start(i: Int) {
         val item = items[i]
+        val ch = choicesFor(i)[pickOf(i)]
         jobIds[i] = Downloads.enqueueOne(ctx) { id ->
             when {
-                a.viaYtdlp -> Job(id, url, modeOf(i))
+                a.viaYtdlp -> Job(id, url, ch.mode, height = ch.height)
                 !item.video -> {
                     val o = item.opts[(sizes[i] ?: 0).coerceIn(0, item.opts.lastIndex)]
                     Job(id, url, Mode.IMAGE_ONLY, direct = o, isVideo = false, tag = item.tag)
                 }
-                else -> when (val m = modeOf(i)) {
-                    Mode.IMAGE_ONLY ->
-                        Job(id, url, m, direct = Opt("cover", item.thumb), isVideo = false, tag = item.tag)
-                    Mode.VIDEO_STD, Mode.VIDEO_HIGH ->
-                        Job(id, url, m, direct = Media.pickVideo(item.opts, m), isVideo = true, tag = item.tag)
-                    else -> Job(id, url, m, direct = item.opts.first(), isVideo = true, tag = item.tag)
-                }
+                ch.mode == Mode.IMAGE_ONLY ->
+                    Job(id, url, ch.mode, direct = Opt("cover", item.thumb), isVideo = false, tag = item.tag)
+                ch.mode == Mode.VIDEO_BEST ->
+                    Job(id, url, ch.mode, direct = Media.pickVideo(item.opts, ch.height), isVideo = true, tag = item.tag)
+                else -> Job(id, url, ch.mode, direct = item.opts.first(), isVideo = true, tag = item.tag)
             }
         }
     }
@@ -117,14 +142,17 @@ fun SessionScreen(
         }
 
         HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth(), pageSpacing = 12.dp) { i ->
+            val choices = choicesFor(i)
             ItemCard(
                 item = items[i],
                 viaYtdlp = a.viaYtdlp,
                 job = jobOf(i),
                 trimmedName = trimmed[i],
-                mode = modeOf(i),
+                choices = choices,
+                choiceIdx = pickOf(i).coerceIn(0, choices.lastIndex),
                 sizeIdx = sizes[i] ?: 0,
-                onMode = { modes[i] = it },
+                bestRes = resList(items[i], a.viaYtdlp).firstOrNull(),
+                onChoice = { picks[i] = it },
                 onSize = { sizes[i] = it },
                 onDownload = { start(i) },
                 onTrim = { trimIdx = i },
@@ -163,17 +191,20 @@ private fun ItemCard(
     viaYtdlp: Boolean,
     job: Job?,
     trimmedName: String?,
-    mode: Mode,
+    choices: List<Choice>,
+    choiceIdx: Int,
     sizeIdx: Int,
-    onMode: (Mode) -> Unit,
+    bestRes: Int?,
+    onChoice: (Int) -> Unit,
     onSize: (Int) -> Unit,
     onDownload: () -> Unit,
     onTrim: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val busy = job?.state == State.QUEUED || job?.state == State.RUNNING
+    val mode = choices[choiceIdx].mode
     val canTrim = item.video && item.duration <= TRIM_MAX_SEC &&
-        (viaYtdlp || item.opts.isNotEmpty()) && mode != Mode.MP3 && mode != Mode.WAV
+        (viaYtdlp || item.opts.isNotEmpty()) && mode == Mode.VIDEO_BEST
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -190,12 +221,17 @@ private fun ItemCard(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     val label = if (item.video) {
-                        "🎞 คลิป" + if (item.duration > 0) " • ${durText(item.duration)}" else ""
+                        "🎞 คลิป" +
+                            (if (item.duration > 0) " • ${durText(item.duration)}" else "") +
+                            (if (bestRes != null) " • ${bestRes}p" else "")
                     } else {
                         "🖼 รูป"
                     }
-                    Text(label, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        label,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
             }
             if (viaYtdlp && item.title.isNotBlank()) {
@@ -220,16 +256,16 @@ private fun ItemCard(
                 Text(job.message, style = MaterialTheme.typography.bodySmall)
             }
 
-            // เลือกรูปแบบ / ขนาด
-            val current = if (item.video) mode.label else item.opts.getOrNull(sizeIdx)?.label.orEmpty()
+            // เลือกรูปแบบ / ความละเอียด / ขนาดรูป
+            val current = if (item.video) choices[choiceIdx].label else item.opts.getOrNull(sizeIdx)?.label.orEmpty()
             Box {
                 OutlinedButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
                     Text("$current  ▾")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.video) {
-                        Mode.values().forEach { m ->
-                            DropdownMenuItem(text = { Text(m.label) }, onClick = { onMode(m); menu = false })
+                        choices.forEachIndexed { idx, c ->
+                            DropdownMenuItem(text = { Text(c.label) }, onClick = { onChoice(idx); menu = false })
                         }
                     } else {
                         item.opts.forEachIndexed { idx, o ->
@@ -254,7 +290,7 @@ private fun ItemCard(
                     Text(
                         when {
                             item.duration > TRIM_MAX_SEC -> "✂ ตัดช่วง (รองรับคลิปไม่เกิน 10 นาที)"
-                            mode == Mode.MP3 || mode == Mode.WAV -> "✂ ตัดช่วง (ใช้กับวิดีโอ)"
+                            mode != Mode.VIDEO_BEST -> "✂ ตัดช่วง (เลือกรูปแบบวิดีโอก่อน)"
                             else -> "✂ ตัดช่วง"
                         },
                         textAlign = TextAlign.Center,

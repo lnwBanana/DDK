@@ -16,6 +16,36 @@ object Ytdl {
         "jpg", "jpeg", "png", "webp", "gif",
     )
 
+    @Volatile
+    private var triedUpdate = false
+
+    /**
+     * เว็บอย่าง TikTok/IG/YouTube เปลี่ยนระบบบ่อย → ถ้าพังเพราะ extractor เก่า
+     * อัปเดต yt-dlp ให้เองหนึ่งครั้ง (ต่อการเปิดแอป) แล้วลองใหม่
+     */
+    private fun <T> withRetry(ctx: Context, block: () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            val t = (e.message ?: "").lowercase()
+            val stale = listOf("unable to extract", "impersonat", "extractor", "403", "nonetype")
+            if (!triedUpdate && stale.any { it in t }) {
+                triedUpdate = true
+                Engine.updateYtDlp(ctx)
+                block()
+            } else {
+                throw e
+            }
+        }
+
+    /** yt-dlp พ่นคำเตือนก่อน error จริง → ตัดคำเตือนทิ้ง เหลือบรรทัด ERROR ท้ายสุดให้อ่านรู้เรื่อง */
+    fun cleanError(msg: String?): String {
+        val lines = (msg ?: "").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val errs = lines.filter { it.startsWith("ERROR", ignoreCase = true) }
+        val pick = errs.ifEmpty { lines.filterNot { it.startsWith("WARNING", ignoreCase = true) } }.ifEmpty { lines }
+        return pick.takeLast(3).joinToString("\n")
+    }
+
     private fun cookiesOpt(ctx: Context, req: YoutubeDLRequest) {
         val cookies = File(ctx.filesDir, "cookies.txt")
         if (cookies.exists()) req.addOption("--cookies", cookies.absolutePath)
@@ -28,7 +58,7 @@ object Ytdl {
             addOption("-J"); addOption("-q"); addOption("--no-warnings"); addOption("--no-playlist")
         }
         cookiesOpt(ctx, req)
-        return JSONObject(YoutubeDL.getInstance().execute(req, null, null).out)
+        return JSONObject(withRetry(ctx) { YoutubeDL.getInstance().execute(req, null, null).out })
     }
 
     /**
@@ -44,6 +74,7 @@ object Ytdl {
         work: File,
         outTemplate: String,
         procId: String,
+        height: Int = 0,
         onProgress: (Float) -> Unit,
     ): List<File> {
         val req = YoutubeDLRequest(url)
@@ -52,13 +83,10 @@ object Ytdl {
         req.addOption("-o", outTemplate)
         cookiesOpt(ctx, req)
         when (mode) {
-            Mode.VIDEO_STD -> {
+            Mode.VIDEO_BEST -> {
+                // ภาพ+เสียงรวมกันเสมอ: ชัดสุดที่คลิปมี (หรือไม่เกิน height) → ถ้าชัดเท่ากันเลือก h264 ให้เปิดง่าย
                 req.addOption("-f", "bv*+ba/b")
-                req.addOption("-S", "res:720,vcodec:h264,acodec:m4a")
-                req.addOption("--merge-output-format", "mp4")
-            }
-            Mode.VIDEO_HIGH -> {
-                req.addOption("-f", "bv*+ba/b")
+                req.addOption("-S", if (height > 0) "res:$height,vcodec:h264,acodec:m4a" else "res,vcodec:h264,acodec:m4a")
                 req.addOption("--merge-output-format", "mp4/mkv")
             }
             Mode.IMAGE_ONLY -> {
@@ -80,8 +108,10 @@ object Ytdl {
             req.addOption("--download-sections", "*$section")
             req.addOption("--force-keyframes-at-cuts")
         }
-        YoutubeDL.getInstance().execute(req, procId) { progress, _, _ ->
-            onProgress(progress.coerceIn(0f, 100f) / 100f)
+        withRetry(ctx) {
+            YoutubeDL.getInstance().execute(req, procId) { progress, _, _ ->
+                onProgress(progress.coerceIn(0f, 100f) / 100f)
+            }
         }
         return work.listFiles()?.filter {
             it.isFile && it.extension.lowercase() in MEDIA_EXT &&

@@ -9,8 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
 enum class Mode(val label: String) {
-    VIDEO_STD("วิดีโอ มาตรฐาน (720p มีเสียง)"),
-    VIDEO_HIGH("วิดีโอ คมชัดสูง (มีเสียง)"),
+    VIDEO_BEST("แนะนำ: ชัดสุด + มีเสียง"),
     IMAGE_ONLY("เฉพาะรูป / ภาพปก"),
     MP3("เสียง MP3"),
     WAV("เสียง WAV"),
@@ -30,6 +29,7 @@ data class Job(
     val direct: Opt? = null,
     val isVideo: Boolean = false,
     val tag: String = "",
+    val height: Int = 0, // 0 = ชัดสุดที่คลิปมี, ไม่งั้นจำกัดความละเอียด (เช่น 720)
 )
 
 /** คิวโหลดกลางของแอป (UI อ่านจาก jobs, Service เป็นคนลงมือโหลด) */
@@ -107,7 +107,7 @@ fun hintFor(log: String?): String {
     if ("javascript runtime" in t || "js runtime" in t) {
         h += "YouTube ต้องใช้ตัวรัน JavaScript: ลองเมนู ⋮ > อัปเดต yt-dlp"
     }
-    if ("403" in t || "unable to extract" in t) h += "ลองเมนู ⋮ > อัปเดต yt-dlp แล้วลองใหม่"
+    if ("403" in t || "unable to extract" in t || "impersonat" in t) h += "ลองเมนู ⋮ > อัปเดต yt-dlp แล้วลองใหม่"
     if ("ffmpeg" in t) h += "ffmpeg มีปัญหา ลองติดตั้งแอปใหม่"
     if (h.isEmpty()) h += "ลองอัปเดต yt-dlp แล้วลองใหม่ และเช็กว่าลิงก์เปิดดูได้แบบสาธารณะ"
     return h.joinToString("\n")

@@ -114,7 +114,7 @@ fun Screen(shared: MutableState<String>) {
     val jobs by Downloads.jobs.collectAsState()
 
     var text by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(Mode.VIDEO_STD) }
+    var mode by remember { mutableStateOf(Mode.VIDEO_BEST) }
     var menuOpen by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<Pair<String, Analysis>?>(null) }
     var analyzing by remember { mutableStateOf(false) }
@@ -210,12 +210,12 @@ fun Screen(shared: MutableState<String>) {
                     }
                     Text("รูปแบบเริ่มต้น", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Mode.values().take(3).forEach { m ->
+                        Mode.values().take(2).forEach { m ->
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) })
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Mode.values().drop(3).forEach { m ->
+                        Mode.values().drop(2).forEach { m ->
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) })
                         }
                     }
@@ -239,7 +239,7 @@ fun Screen(shared: MutableState<String>) {
                                     r.onSuccess { session = urls[0] to it }
                                         .onFailure {
                                             val m = it.message ?: "ตรวจลิงก์ไม่สำเร็จ"
-                                            snack.showSnackbar((m.take(200) + "\n" + hintFor(m)).take(320))
+                                            snack.showSnackbar((Ytdl.cleanError(m).take(200) + "\n" + hintFor(m)).take(320))
                                         }
                                 }
                             }

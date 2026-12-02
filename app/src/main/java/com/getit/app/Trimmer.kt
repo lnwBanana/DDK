@@ -152,18 +152,18 @@ fun TrimmerScreen(
                 dir.deleteRecursively(); dir.mkdirs()
                 if (viaYtdlp) {
                     val files = Ytdl.download(
-                        ctx, url, Mode.VIDEO_STD, null, dir,
-                        "${dir.absolutePath}/src.%(ext)s", "trim",
+                        ctx, url, Mode.VIDEO_BEST, null, dir,
+                        "${dir.absolutePath}/src.%(ext)s", "trim", height = 1080,
                     ) { progress = it }
                     files.firstOrNull { it.extension.lowercase() == "mp4" } ?: error("ได้ไฟล์ไม่ใช่ mp4 — ตัดช่วงไม่ได้")
                 } else {
                     val f = File(dir, "src.mp4")
-                    Media.download(Media.pickVideo(item.opts, Mode.VIDEO_STD).url, f) { progress = it }
+                    Media.download(Media.pickVideo(item.opts, 1080).url, f) { progress = it }
                     f
                 }
             }
         }
-        r.onSuccess { src = it }.onFailure { err = "โหลดคลิปไม่สำเร็จ: ${it.message}".take(250) }
+        r.onSuccess { src = it }.onFailure { err = ("โหลดคลิปไม่สำเร็จ: " + Ytdl.cleanError(it.message)).take(300) + "\n" + hintFor(it.message) }
     }
 
     DisposableEffect(Unit) {
@@ -277,7 +277,7 @@ fun TrimmerScreen(
                                 }
                                 saving = false
                                 r.onSuccess { onSaved(it) }
-                                    .onFailure { err = "ตัดไม่สำเร็จ: ${it.message}".take(250) }
+                                    .onFailure { err = "ตัดไม่สำเร็จ: ${it.message}".take(300) }
                             }
                         },
                     ) { Text(if (saving) "กำลังตัด…" else "ตัดช่วงนี้แล้วบันทึก") }

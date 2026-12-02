@@ -73,13 +73,22 @@ object Media {
 
     /** ตรวจลิงก์เดียวแล้วคืนรายการให้หน้าสไลด์แสดง (วิดีโอ/รูปต่อรายการ) */
     fun analyze(ctx: Context, url: String): Analysis {
-        resolve(ctx, url, Mode.VIDEO_STD)?.let { return Analysis("", it, false) }
+        resolve(ctx, url, Mode.VIDEO_BEST)?.let { return Analysis("", it, false) }
         val o = Ytdl.info(ctx, url)
         val title = o.optString("title", "วิดีโอ")
+        // ความละเอียดที่คลิปนี้มีจริง (เรียงสูง→ต่ำ) เช่น 1080p, 720p, 480p
+        val fm = o.optJSONArray("formats")
+        val heights = (0 until (fm?.length() ?: 0)).map { fm!!.getJSONObject(it) }
+            .filter { it.optString("vcodec", "none") != "none" }
+            .map {
+                val w = it.optInt("width"); val h = it.optInt("height")
+                if (w > 0 && h > 0) minOf(w, h) else maxOf(w, h)
+            }
+            .filter { it > 0 }.distinct().sortedDescending()
         val item = Item(
             title = title,
             thumb = o.optString("thumbnail", ""),
-            opts = emptyList(),
+            opts = heights.map { Opt("${it}p", it.toString()) },
             video = true,
             tag = "video",
             duration = o.optDouble("duration", 0.0).let { if (it.isNaN()) 0.0 else it },
@@ -87,13 +96,17 @@ object Media {
         return Analysis(title, listOf(item), true)
     }
 
-    /** เลือกไฟล์วิดีโอ: มาตรฐาน = ใหญ่สุดที่กว้างไม่เกิน 720 (มีเสียงในตัว), คมชัดสูง = ใหญ่สุด */
-    fun pickVideo(opts: List<Opt>, mode: Mode): Opt =
-        if (mode == Mode.VIDEO_STD) {
-            opts.firstOrNull { (it.label.substringBefore('x').toIntOrNull() ?: 0) <= 720 } ?: opts.last()
-        } else {
-            opts.first()
-        }
+    /** ความละเอียดแบบที่คนเรียก (1080p ฯลฯ) จากป้าย "กว้างxสูง" = ด้านสั้น */
+    fun resOf(o: Opt): Int {
+        val p = o.label.split('x')
+        val w = p.getOrNull(0)?.toIntOrNull() ?: 0
+        val h = p.getOrNull(1)?.toIntOrNull() ?: 0
+        return if (w > 0 && h > 0) minOf(w, h) else maxOf(w, h)
+    }
+
+    /** เลือกไฟล์วิดีโอ: height = 0 → ชัดสุด, ไม่งั้นชัดสุดที่ไม่เกิน height */
+    fun pickVideo(opts: List<Opt>, height: Int): Opt =
+        if (height <= 0) opts.first() else opts.firstOrNull { resOf(it) <= height } ?: opts.last()
 
     /** โหลดไฟล์ลงที่ dst พร้อมรายงานความคืบหน้า (ใช้กับตัวตัดช่วง) */
     fun download(url: String, dst: File, onProgress: (Float) -> Unit) {

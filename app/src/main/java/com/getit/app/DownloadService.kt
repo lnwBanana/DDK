@@ -85,7 +85,7 @@ class DownloadService : Service() {
             if (items != null) runDirect(job, items, work) else runYtDlp(job, work)
         } catch (e: Exception) {
             if (Downloads.get(job.id)?.state != State.CANCELED) {
-                finish(job.id, State.FAILED, (e.message ?: "โหลดไม่สำเร็จ").take(300) + "\n" + hintFor(e.message))
+                finish(job.id, State.FAILED, Ytdl.cleanError(e.message).ifBlank { "โหลดไม่สำเร็จ" }.take(300) + "\n" + hintFor(e.message))
             }
         } finally {
             work.deleteRecursively()
@@ -96,7 +96,7 @@ class DownloadService : Service() {
     private fun runYtDlp(job: Job, work: File) {
         val files = Ytdl.download(
             this, job.url, job.mode, job.section, work,
-            "${work.absolutePath}/%(uploader|unknown)s - %(title).80s [%(id)s].%(ext)s", "job-${job.id}",
+            "${work.absolutePath}/%(uploader|unknown)s - %(title).80s [%(id)s].%(ext)s", "job-${job.id}", height = job.height,
         ) { p ->
             if (Downloads.get(job.id)?.state == State.RUNNING) {
                 Downloads.update(job.id) { it.copy(progress = p) }
