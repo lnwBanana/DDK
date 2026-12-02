@@ -46,9 +46,13 @@ object Ytdl {
         return pick.takeLast(3).joinToString("\n")
     }
 
-    private fun cookiesOpt(ctx: Context, req: YoutubeDLRequest) {
+    private fun cookiesOpt(ctx: Context, req: YoutubeDLRequest, url: String = "") {
         val cookies = File(ctx.filesDir, "cookies.txt")
         if (cookies.exists()) req.addOption("--cookies", cookies.absolutePath)
+        // ล็อกอิน IG ในแอปไว้ → ใช้ User-Agent เดียวกับตอนล็อกอิน ไม่งั้น IG อาจไม่ยอมรับ session
+        if ("instagram.com" in url.lowercase()) {
+            IgSession.userAgent(ctx)?.let { req.addOption("--user-agent", it) }
+        }
     }
 
     /** ข้อมูลของลิงก์ (ชื่อ ภาพปก ความยาว) โดยยังไม่โหลดไฟล์ */
@@ -57,7 +61,7 @@ object Ytdl {
         val req = YoutubeDLRequest(url).apply {
             addOption("-J"); addOption("-q"); addOption("--no-warnings"); addOption("--no-playlist")
         }
-        cookiesOpt(ctx, req)
+        cookiesOpt(ctx, req, url)
         return JSONObject(withRetry(ctx) { YoutubeDL.getInstance().execute(req, null, null).out })
     }
 
@@ -81,7 +85,7 @@ object Ytdl {
         req.addOption("--no-playlist")
         req.addOption("--no-mtime")
         req.addOption("-o", outTemplate)
-        cookiesOpt(ctx, req)
+        cookiesOpt(ctx, req, url)
         when (mode) {
             Mode.VIDEO_BEST -> {
                 // ภาพ+เสียงรวมกันเสมอ: ชัดสุดที่คลิปมี (หรือไม่เกิน height) → ถ้าชัดเท่ากันเลือก h264 ให้เปิดง่าย
