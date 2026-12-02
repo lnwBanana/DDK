@@ -178,6 +178,26 @@ object Media {
 
     // ------------------------------------------------------------------ Instagram
 
+    /** สรุปสถานะไฟล์ cookies.txt ให้ผู้ใช้ดู (ไม่แสดงค่าจริงของคุกกี้) */
+    fun cookieReport(ctx: Context): String {
+        val f = File(ctx.filesDir, "cookies.txt")
+        if (!f.exists()) return "ยังไม่มีไฟล์ cookies.txt"
+        val lines = f.readLines()
+        val header = lines.firstOrNull()?.contains("HTTP Cookie File") == true
+        val rows = lines.map { it.removePrefix("#HttpOnly_") }.filter { it.isNotBlank() && !it.startsWith("#") }
+        val good = rows.map { it.split('\t') }.filter { it.size >= 7 }
+        val ig = good.filter { "instagram.com" in it[0] }
+        val names = ig.map { it[5] }.toSet()
+        val sidLen = ig.firstOrNull { it[5] == "sessionid" }?.get(6)?.length ?: 0
+        fun has(n: String) = if (n in names) "มี" else "ไม่มี"
+        return buildString {
+            appendLine("บรรทัดแรก \"# Netscape HTTP Cookie File\": " + if (header) "มี" else "ไม่มี (yt-dlp จะไม่ยอมอ่านไฟล์นี้)")
+            appendLine("แถวที่อ่านได้ ${good.size} จาก ${rows.size} (ของ instagram ${ig.size})")
+            if (rows.size > good.size) appendLine("⚠ ${rows.size - good.size} แถวไม่ได้คั่นด้วยแท็บ (มือถือมักแปลงแท็บเป็นเว้นวรรค)")
+            append("sessionid: ${has("sessionid")} (ยาว $sidLen ตัว) • csrftoken: ${has("csrftoken")} • ds_user_id: ${has("ds_user_id")}")
+        }
+    }
+
     private fun cookieHeader(ctx: Context): String {
         val f = File(ctx.filesDir, "cookies.txt")
         if (!f.exists()) return ""

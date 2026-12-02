@@ -143,7 +143,7 @@ fun Screen(shared: MutableState<String>) {
                     }
                 }.isSuccess
             }
-            snack.showSnackbar(if (ok) "นำเข้า cookies.txt แล้ว" else "นำเข้าไม่สำเร็จ")
+            snack.showSnackbar(if (ok) "นำเข้า cookies.txt แล้ว\n" + Media.cookieReport(ctx) else "นำเข้าไม่สำเร็จ")
         }
     }
 
@@ -165,6 +165,10 @@ fun Screen(shared: MutableState<String>) {
                         DropdownMenuItem(text = { Text("นำเข้า cookies.txt") }, onClick = {
                             menuOpen = false
                             pickCookies.launch(arrayOf("*/*"))
+                        })
+                        DropdownMenuItem(text = { Text("ตรวจ cookies") }, onClick = {
+                            menuOpen = false
+                            scope.launch { snack.showSnackbar(withContext(Dispatchers.IO) { Media.cookieReport(ctx) }) }
                         })
                         DropdownMenuItem(text = { Text("ล้างรายการที่จบแล้ว") }, onClick = {
                             menuOpen = false
