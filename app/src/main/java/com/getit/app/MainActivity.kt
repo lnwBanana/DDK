@@ -118,8 +118,10 @@ fun Screen(shared: MutableState<String>) {
     var menuOpen by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<Pair<String, Analysis>?>(null) }
     var analyzing by remember { mutableStateOf(false) }
+    var showLogin by remember { mutableStateOf(false) }
 
     BackHandler(enabled = session != null) { session = null }
+    BackHandler(enabled = showLogin) { showLogin = false }
 
     // ลิงก์ที่มาจากปุ่ม Share
     LaunchedEffect(shared.value) {
@@ -162,6 +164,10 @@ fun Screen(shared: MutableState<String>) {
                                 snack.showSnackbar(r)
                             }
                         })
+                        DropdownMenuItem(text = { Text("ล็อกอิน Instagram (ไม่ต้องใช้ไฟล์)") }, onClick = {
+                            menuOpen = false
+                            showLogin = true
+                        })
                         DropdownMenuItem(text = { Text("นำเข้า cookies.txt") }, onClick = {
                             menuOpen = false
                             pickCookies.launch(arrayOf("*/*"))
@@ -180,6 +186,25 @@ fun Screen(shared: MutableState<String>) {
         },
         snackbarHost = { SnackbarHost(snack) },
     ) { pad ->
+        if (showLogin) {
+            IgLoginScreen(modifier = Modifier.padding(pad)) { ok ->
+                showLogin = false
+                scope.launch {
+                    if (!ok) {
+                        snack.showSnackbar("ยังไม่ได้ล็อกอิน — ล็อกอินให้เสร็จก่อน")
+                        return@launch
+                    }
+                    val me = withContext(Dispatchers.IO) { Media.whoAmI(ctx) }
+                    if (me != null) {
+                        snack.showSnackbar("ล็อกอินเป็น @$me แล้ว ลองโหลดสตอรี่ได้เลย")
+                    } else {
+                        snack.showSnackbar("Instagram ไม่ยอมรับ session นี้ — ล็อกอินใหม่อีกครั้ง")
+                        showLogin = true
+                    }
+                }
+            }
+            return@Scaffold
+        }
         val cur = session
         if (cur != null) {
             SessionScreen(
@@ -251,7 +276,7 @@ fun Screen(shared: MutableState<String>) {
                     ) { Text(if (analyzing) "กำลังตรวจลิงก์…" else "ดาวน์โหลด") }
                     Text(
                         "ใส่ลิงก์เดียว: แอปตรวจเองว่าเป็นคลิป รูป อัลบั้ม หรือสตอรี่ แล้วโชว์เป็นสไลด์ให้เลือก/ตัดช่วงได้ " +
-                            "• ใส่หลายลิงก์: ลงคิวโหลดทันที • สตอรี่ IG ต้องนำเข้า cookies.txt ก่อน",
+                            "• ใส่หลายลิงก์: ลงคิวโหลดทันที • สตอรี่ IG ต้องล็อกอินก่อน (⋮ > ล็อกอิน Instagram)",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

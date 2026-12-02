@@ -208,9 +208,12 @@ object Media {
     }
 
     /** คืน Cookie header ของ IG หรือ throw ถ้ายังไม่ได้นำเข้า/ยังไม่ได้ล็อกอิน */
+    @Volatile private var igWebUa: String? = null
+
     private fun requireIgLogin(ctx: Context): String {
+        igWebUa = IgSession.userAgent(ctx)
         val ck = cookieHeader(ctx)
-        if (ck.isEmpty()) error("IG ต้องนำเข้า cookies.txt ก่อน (⋮ > นำเข้า cookies.txt)")
+        if (ck.isEmpty()) error("IG ต้องล็อกอินก่อน (⋮ > ล็อกอิน Instagram หรือ นำเข้า cookies.txt)")
         if ("sessionid=" !in ck) error("cookies.txt ไม่มี sessionid — ต้องล็อกอิน instagram.com ก่อนส่งออก cookies")
         return ck
     }
@@ -251,6 +254,7 @@ object Media {
         } else {
             headers["X-Requested-With"] = "XMLHttpRequest"
             headers["Referer"] = "https://www.instagram.com/"
+            igWebUa?.let { headers["User-Agent"] = it }
         }
         try {
             return igJsonOnly(get(url, headers, follow = false))
@@ -274,6 +278,9 @@ object Media {
         }
         return body
     }
+
+    /** ตรวจ session ที่เซฟไว้: คืนชื่อบัญชี หรือ null ถ้า Instagram ไม่ยอมรับ */
+    fun whoAmI(ctx: Context): String? = runCatching { igWhoAmI(requireIgLogin(ctx)) }.getOrNull()
 
     /** ชื่อบัญชีที่ cookies ล็อกอินอยู่ หรือ null ถ้า cookies ใช้ไม่ได้ */
     private fun igWhoAmI(ck: String): String? = runCatching {

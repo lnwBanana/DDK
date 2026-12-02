@@ -61,6 +61,7 @@ object IgSession {
 fun IgLoginScreen(modifier: Modifier = Modifier, onDone: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val web = remember { arrayOfNulls<WebView>(1) }
+    val finished = remember { booleanArrayOf(false) }
     DisposableEffect(Unit) { onDispose { web[0]?.destroy() } }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -74,7 +75,7 @@ fun IgLoginScreen(modifier: Modifier = Modifier, onDone: (Boolean) -> Unit) {
                 cm.flush()
                 val c = cm.getCookie("https://www.instagram.com").orEmpty()
                 onDone(IgSession.save(ctx, c))
-            }) { Text("ล็อกอินแล้ว → กดตรงนี้") }
+            }) { Text("กดตรงนี้ถ้าล็อกอินแล้วแต่ยังไม่ปิด") }
         }
         AndroidView(
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -85,7 +86,20 @@ fun IgLoginScreen(modifier: Modifier = Modifier, onDone: (Boolean) -> Unit) {
                     settings.userAgentString = IgSession.cleanUa(c)
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (finished[0]) return
+                            val cm = CookieManager.getInstance()
+                            val c = cm.getCookie("https://www.instagram.com").orEmpty()
+                            // ล็อกอินสำเร็จเมื่อมีทั้ง sessionid และ ds_user_id → เซฟเองเลย
+                            if ("sessionid=" in c && "ds_user_id=" in c) {
+                                cm.flush()
+                                finished[0] = true
+                                onDone(IgSession.save(ctx, c))
+                            }
+                        }
+                    }
                     loadUrl("https://www.instagram.com/accounts/login/")
                     web[0] = this
                 }
