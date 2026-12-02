@@ -44,6 +44,9 @@ object Media {
     private val IG_STORY = Regex("instagram\\.com/stories/(highlights/)?([^/?#]+)(?:/(\\d+))?", RegexOption.IGNORE_CASE)
     private val IG_POST = Regex("/(?:p|reel|reels|tv)/([\\w-]+)")
 
+    /** เหตุผลที่ทาง API ดึงสตอรี่ไม่ผ่านครั้งล่าสุด (ไว้รวมกับ error ของ yt-dlp ให้ผู้ใช้เห็นครบ) */
+    @Volatile private var lastStoryError: String? = null
+
     // ------------------------------------------------------------------ entry points
 
     /**
@@ -59,7 +62,13 @@ object Media {
             "instagram.com" in u -> {
                 val story = IG_STORY.find(url)
                 when {
-                    story != null -> igStory(ctx, story)
+                    // สตอรี่: ลองทาง API ก่อน ถ้าไม่ผ่านให้ yt-dlp (ตัวดึงที่อัปเดตตาม IG อยู่เสมอ) ลองต่อ
+                    story != null -> try {
+                        igStory(ctx, story)
+                    } catch (e: Exception) {
+                        lastStoryError = e.message
+                        null
+                    }
                     // โพสต์/รีล: ถ้ามี cookies ใช้ API (เห็นทั้งรูป วิดีโอ และอัลบั้ม) ถ้าพลาดค่อยถอยไปใช้ yt-dlp
                     IG_POST.containsMatchIn(url) && cookieHeader(ctx).isNotEmpty() ->
                         runCatching { igItems(ctx, url) }.getOrNull()
@@ -73,8 +82,18 @@ object Media {
 
     /** ตรวจลิงก์เดียวแล้วคืนรายการให้หน้าสไลด์แสดง (วิดีโอ/รูปต่อรายการ) */
     fun analyze(ctx: Context, url: String): Analysis {
+        lastStoryError = null
         resolve(ctx, url, Mode.VIDEO_BEST)?.let { return Analysis("", it, false) }
-        val o = Ytdl.info(ctx, url)
+        val o = try {
+            Ytdl.info(ctx, url)
+        } catch (e: Exception) {
+            val se = lastStoryError
+            if (se != null && IG_STORY.containsMatchIn(url)) {
+                error("$se\n[yt-dlp ก็ไม่ผ่าน: ${Ytdl.cleanError(e.message).take(160)}]")
+            } else {
+                throw e
+            }
+        }
         val title = o.optString("title", "วิดีโอ")
         // ความละเอียดที่คลิปนี้มีจริง (เรียงสูง→ต่ำ) เช่น 1080p, 720p, 480p
         val fm = o.optJSONArray("formats")
@@ -207,7 +226,12 @@ object Media {
             "X-CSRFToken" to csrf,
             "X-IG-App-ID" to (if (mobile) IG_MOBILE_APP_ID else IG_APP_ID),
         )
-        if (mobile) headers["User-Agent"] = IG_MOBILE_UA else headers["X-Requested-With"] = "XMLHttpRequest"
+        if (mobile) {
+            headers["User-Agent"] = IG_MOBILE_UA
+        } else {
+            headers["X-Requested-With"] = "XMLHttpRequest"
+            headers["Referer"] = "https://www.instagram.com/"
+        }
         try {
             return igJsonOnly(get(url, headers, follow = false))
         } catch (e: IllegalStateException) {
