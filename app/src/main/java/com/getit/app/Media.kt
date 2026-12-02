@@ -149,7 +149,7 @@ object Media {
                 when (code) {
                     301, 302, 401, 403 -> "เข้าไม่ได้ (HTTP $code) — cookies อาจหมดอายุ/ยังไม่ได้ล็อกอิน หรือเป็นบัญชีส่วนตัวที่คุณไม่ได้ติดตาม"
                     404 -> "ไม่พบเนื้อหา (HTTP 404) — ลิงก์อาจถูกลบ หรือสตอรี่หมดอายุแล้ว"
-                    429 -> "ถูกจำกัดความถี่ (HTTP 429) — รอสักพักแล้วลองใหม่"
+                    429 -> "ถูกจำกัดความถี่ (HTTP 429) — เซิร์ฟเวอร์จำกัดการเรียกถี่ ๆ (ไม่เกี่ยวกับสาธารณะ/ส่วนตัว) รอ 15–60 นาทีแล้วลองใหม่ อย่ากดซ้ำรัว ๆ เพราะจะยิ่งโดนนาน"
                     else -> "ดึงข้อมูลไม่สำเร็จ (HTTP $code)"
                 },
             )
@@ -176,24 +176,58 @@ object Media {
         return ck
     }
 
+    private const val IG_WEB = "https://www.instagram.com"
+    private const val IG_MOBILE = "https://i.instagram.com"
+    private const val IG_MOBILE_APP_ID = "567067343352427"
+    private const val IG_MOBILE_UA =
+        "Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; SM-S908B; b0q; qcom; en_US; 458229237)"
+
+    /** host → เวลา (ms) ที่ห้ามเรียกจนกว่าจะพ้น หลังโดน 429 ซ้ำ (กันยิงซ้ำจนโดนจำกัดนานขึ้น) */
+    private val igBlocked = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** user id ที่เคยหาได้แล้ว (ไม่ต้องเรียกซ้ำ) */
+    private val igUidCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /**
-     * เรียก API ของ IG ด้วย cookies ของผู้ใช้
+     * เรียก API ของ IG ด้วย cookies ของผู้ใช้ (ทั้งแบบเว็บ www และแบบแอปมือถือ i.instagram.com)
      * หมายเหตุ: ทั้งไฟล์นี้ "อ่านอย่างเดียว" ไม่เคยเรียก endpoint ที่ใช้ทำเครื่องหมายว่า "ดูสตอรี่แล้ว"
      * (stories/reel/seen) เจ้าของสตอรี่จึงไม่เห็นชื่อบัญชีที่ใช้ cookies นี้ในรายชื่อคนดู
      */
     private fun igGet(url: String, ck: String): String {
+        val host = URL(url).host
+        val now = System.currentTimeMillis()
+        val until = igBlocked[host] ?: 0L
+        if (now < until) {
+            error("Instagram จำกัดความถี่อยู่ — รออีกประมาณ ${(until - now) / 60000 + 1} นาทีค่อยลอง (กดซ้ำจะยิ่งโดนนาน)")
+        }
         val csrf = Regex("csrftoken=([^;]+)").find(ck)?.groupValues?.get(1).orEmpty()
-        return get(
-            url,
-            mapOf(
-                "Cookie" to ck,
-                "X-CSRFToken" to csrf,
-                "X-IG-App-ID" to IG_APP_ID,
-                "X-Requested-With" to "XMLHttpRequest",
-            ),
-            follow = false,
+        val mobile = host.startsWith("i.")
+        val headers = mutableMapOf(
+            "Cookie" to ck,
+            "X-CSRFToken" to csrf,
+            "X-IG-App-ID" to (if (mobile) IG_MOBILE_APP_ID else IG_APP_ID),
         )
+        if (mobile) headers["User-Agent"] = IG_MOBILE_UA else headers["X-Requested-With"] = "XMLHttpRequest"
+        try {
+            return get(url, headers, follow = false)
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("429") != true) throw e
+        }
+        // โดน 429: รอสั้น ๆ แล้วลองอีกครั้งเดียว ถ้ายังโดนอีก พักการเรียก host นี้ 10 นาที
+        Thread.sleep(3000)
+        try {
+            return get(url, headers, follow = false)
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("429") == true) igBlocked[host] = System.currentTimeMillis() + 10 * 60_000L
+            throw e
+        }
     }
+
+    /** หา user id เจ้าของสตอรี่จากเลข media ในลิงก์ (เบากว่า web_profile_info มาก) คืน null ถ้าหาไม่ได้ */
+    private fun igUserIdFromMedia(ck: String, mediaId: String, base: String): String? = runCatching {
+        JSONObject(igGet("$base/api/v1/media/$mediaId/info/", ck))
+            .getJSONArray("items").getJSONObject(0).getJSONObject("user").getString("pk")
+    }.getOrNull()
 
     private fun cands(a: JSONArray?): List<Opt> =
         (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
@@ -223,37 +257,61 @@ object Media {
         return list.mapIndexed { i, n -> toItem(n, "${i + 1}", "ig_${code}_${i + 1}") }
     }
 
-    private fun igUserId(ck: String, username: String): String {
+    private fun igUserId(ck: String, username: String, base: String): String {
+        igUidCache[username.lowercase()]?.let { return it }
         val j = JSONObject(
             igGet(
-                "https://www.instagram.com/api/v1/users/web_profile_info/?username=" +
-                    URLEncoder.encode(username, "UTF-8"),
+                "$base/api/v1/users/web_profile_info/?username=" + URLEncoder.encode(username, "UTF-8"),
                 ck,
             ),
         )
-        return j.getJSONObject("data").getJSONObject("user").getString("id")
+        val id = j.getJSONObject("data").getJSONObject("user").getString("id")
+        igUidCache[username.lowercase()] = id
+        return id
     }
 
-    /** สตอรี่ของบัญชี (ทั้งหมด หรือเฉพาะอันที่ลิงก์ชี้) หรือ Highlight */
+    /** ดึงรายการสตอรี่ดิบจาก API ฐานใดฐานหนึ่ง (เว็บ หรือแอปมือถือ) */
+    private fun igStoryRaw(ck: String, isHighlight: Boolean, who: String, onlyId: String, base: String): List<JSONObject> {
+        val reelId = when {
+            isHighlight -> "highlight:$who"
+            else -> igUidCache[who.lowercase()]
+                ?: (if (onlyId.isNotEmpty()) igUserIdFromMedia(ck, onlyId, base) else null)
+                ?: igUserId(ck, who, base)
+        }
+        if (!isHighlight) igUidCache[who.lowercase()] = reelId
+        val j = JSONObject(
+            igGet("$base/api/v1/feed/reels_media/?reel_ids=" + URLEncoder.encode(reelId, "UTF-8"), ck),
+        )
+        val reel = j.optJSONArray("reels_media")?.optJSONObject(0)
+            ?: j.optJSONObject("reels")?.optJSONObject(reelId)
+        val arr = reel?.optJSONArray("items")
+        val list = (0 until (arr?.length() ?: 0)).map { arr!!.getJSONObject(it) }
+        if (list.isEmpty()) {
+            error("ไม่พบสตอรี่ (หมดอายุ 24 ชม. แล้ว หรือเป็นบัญชีส่วนตัวที่บัญชีใน cookies ไม่ได้ติดตาม)")
+        }
+        return list
+    }
+
+    /**
+     * สตอรี่ของบัญชี (ทั้งหมด หรือเฉพาะอันที่ลิงก์ชี้) หรือ Highlight
+     * ลองทางเว็บก่อน ถ้าไม่ผ่านค่อยลองทางแอปมือถือ (โดนจำกัดความถี่คนละชุดกัน)
+     */
     private fun igStory(ctx: Context, m: MatchResult): List<Item> {
         val ck = requireIgLogin(ctx)
         val isHighlight = m.groupValues[1].isNotEmpty()
         val who = m.groupValues[2]
         val onlyId = m.groupValues[3]
 
-        val reelId = if (isHighlight) "highlight:$who" else igUserId(ck, who)
-        val j = JSONObject(
-            igGet(
-                "https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=" + URLEncoder.encode(reelId, "UTF-8"),
-                ck,
-            ),
-        )
-        val reel = j.optJSONArray("reels_media")?.optJSONObject(0)
-            ?: j.optJSONObject("reels")?.optJSONObject(reelId)
-        val arr = reel?.optJSONArray("items")
-        var list = (0 until (arr?.length() ?: 0)).map { arr!!.getJSONObject(it) }
-        if (list.isEmpty()) {
-            error("ไม่พบสตอรี่ (หมดอายุ 24 ชม. แล้ว หรือเป็นบัญชีส่วนตัวที่บัญชีใน cookies ไม่ได้ติดตาม)")
+        val web = runCatching { igStoryRaw(ck, isHighlight, who, onlyId, IG_WEB) }
+        var list = web.getOrNull()
+        if (list == null) {
+            val mob = runCatching { igStoryRaw(ck, isHighlight, who, onlyId, IG_MOBILE) }
+            list = mob.getOrNull()
+            if (list == null) {
+                val a = web.exceptionOrNull()?.message.orEmpty()
+                val b = mob.exceptionOrNull()?.message.orEmpty()
+                error(if (a == b || b.isEmpty()) a else "$a\n(ลองทางแอปมือถือแล้วก็ไม่ผ่าน: $b)")
+            }
         }
         if (onlyId.isNotEmpty()) {
             val one = list.filter { it.optString("pk") == onlyId || it.optString("id").startsWith("${onlyId}_") }
