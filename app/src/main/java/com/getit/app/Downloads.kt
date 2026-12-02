@@ -9,8 +9,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
 enum class Mode(val label: String) {
-    VIDEO_BEST("วิดีโอ คมชัดสุด"),
-    VIDEO_H264("วิดีโอ h264 (เปิดง่าย)"),
+    VIDEO_STD("วิดีโอ มาตรฐาน (720p มีเสียง)"),
+    VIDEO_HIGH("วิดีโอ คมชัดสูง (มีเสียง)"),
+    IMAGE_ONLY("เฉพาะรูป / ภาพปก"),
     MP3("เสียง MP3"),
     WAV("เสียง WAV"),
 }
@@ -25,6 +26,10 @@ data class Job(
     val state: State = State.QUEUED,
     val progress: Float = 0f,
     val message: String = "",
+    // โหลดไฟล์ตรง ๆ (จากหน้าสไลด์): direct = ไฟล์ที่เลือกแล้ว, isVideo = เป็นวิดีโอหรือรูป
+    val direct: Opt? = null,
+    val isVideo: Boolean = false,
+    val tag: String = "",
 )
 
 /** คิวโหลดกลางของแอป (UI อ่านจาก jobs, Service เป็นคนลงมือโหลด) */
@@ -48,6 +53,17 @@ object Downloads {
             _jobs.update { it + added }
         }
         startService(ctx)
+    }
+
+    /** เพิ่มงานเดียว (ให้ผู้เรียกสร้าง Job จาก id) แล้วคืน id ไว้ติดตามสถานะ */
+    fun enqueueOne(ctx: Context, make: (Long) -> Job): Long {
+        val id = synchronized(this) {
+            val n = nextId++
+            _jobs.update { it + make(n) }
+            n
+        }
+        startService(ctx)
+        return id
     }
 
     fun cancel(id: Long) {

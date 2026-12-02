@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,7 +63,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.layout.ContentScale
 
-private val SECTION_RE = Regex("^\\d+(:\\d+){0,2}(\\.\\d+)?-\\d+(:\\d+){0,2}(\\.\\d+)?$")
 private val URL_RE = Regex("https?://\\S+")
 
 fun findUrls(text: String): List<String> =
@@ -114,11 +114,12 @@ fun Screen(shared: MutableState<String>) {
     val jobs by Downloads.jobs.collectAsState()
 
     var text by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(Mode.VIDEO_BEST) }
-    var section by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf(Mode.VIDEO_STD) }
     var menuOpen by remember { mutableStateOf(false) }
-    var picks by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
+    var session by remember { mutableStateOf<Pair<String, Analysis>?>(null) }
+    var analyzing by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = session != null) { session = null }
 
     // ลิงก์ที่มาจากปุ่ม Share
     LaunchedEffect(shared.value) {
@@ -175,6 +176,17 @@ fun Screen(shared: MutableState<String>) {
         },
         snackbarHost = { SnackbarHost(snack) },
     ) { pad ->
+        val cur = session
+        if (cur != null) {
+            SessionScreen(
+                url = cur.first,
+                a = cur.second,
+                defaultMode = mode,
+                modifier = Modifier.padding(pad),
+                onBack = { session = null },
+            )
+            return@Scaffold
+        }
         LazyColumn(
             modifier = Modifier.padding(pad).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -184,7 +196,7 @@ fun Screen(shared: MutableState<String>) {
                     OutlinedTextField(
                         value = text,
                         onValueChange = { text = it },
-                        label = { Text("วางลิงก์ (วางได้หลายลิงก์)") },
+                        label = { Text("วางลิงก์ IG / TikTok / YouTube / Facebook") },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                     )
@@ -196,69 +208,51 @@ fun Screen(shared: MutableState<String>) {
                         }) { Text("วางจากคลิปบอร์ด") }
                         TextButton(onClick = { text = "" }) { Text("ล้าง") }
                     }
+                    Text("รูปแบบเริ่มต้น", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Mode.values().take(2).forEach { m ->
+                        Mode.values().take(3).forEach { m ->
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) })
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Mode.values().drop(2).forEach { m ->
+                        Mode.values().drop(3).forEach { m ->
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) })
                         }
                     }
-                    OutlinedTextField(
-                        value = section,
-                        onValueChange = { section = it },
-                        label = { Text("ตัดเฉพาะช่วง เช่น 0:10-0:15 (เว้นว่าง = ทั้งหมด)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                     Button(
                         modifier = Modifier.fillMaxWidth(),
+                        enabled = !analyzing,
                         onClick = {
                             val urls = findUrls(text)
-                            val sec = section.trim()
                             when {
                                 urls.isEmpty() -> scope.launch { snack.showSnackbar("ไม่เจอลิงก์") }
-                                sec.isNotEmpty() && !SECTION_RE.matches(sec) ->
-                                    scope.launch { snack.showSnackbar("รูปแบบช่วงเวลาไม่ถูก เช่น 0:10-0:15") }
-                                else -> {
-                                    Downloads.enqueue(ctx, urls, mode, sec.ifEmpty { null })
+                                urls.size > 1 -> {
+                                    // หลายลิงก์: ลงคิวทั้งหมดด้วยรูปแบบเริ่มต้น
+                                    Downloads.enqueue(ctx, urls, mode, null)
                                     text = ""
+                                    scope.launch { snack.showSnackbar("เพิ่ม ${urls.size} ลิงก์ลงคิวแล้ว") }
+                                }
+                                else -> scope.launch {
+                                    analyzing = true
+                                    val r = withContext(Dispatchers.IO) { runCatching { Media.analyze(ctx, urls[0]) } }
+                                    analyzing = false
+                                    r.onSuccess { session = urls[0] to it }
+                                        .onFailure {
+                                            val m = it.message ?: "ตรวจลิงก์ไม่สำเร็จ"
+                                            snack.showSnackbar((m.take(200) + "\n" + hintFor(m)).take(320))
+                                        }
                                 }
                             }
                         },
-                    ) { Text("เพิ่มลงคิวโหลด") }
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !loading,
-                        onClick = {
-                            val u = findUrls(text).firstOrNull()
-                            if (u == null) scope.launch { snack.showSnackbar("ไม่เจอลิงก์") }
-                            else scope.launch {
-                                loading = true
-                                picks = emptyList()
-                                val r = withContext(Dispatchers.IO) { runCatching { Media.load(ctx, u) } }
-                                loading = false
-                                r.onSuccess { picks = it }
-                                    .onFailure { snack.showSnackbar((it.message ?: "ดึงรายการไม่สำเร็จ").take(200)) }
-                            }
-                        },
-                    ) { Text(if (loading) "กำลังดึง…" else "ดูรูป / เลือกขนาด") }
+                    ) { Text(if (analyzing) "กำลังตรวจลิงก์…" else "ดาวน์โหลด") }
+                    Text(
+                        "ใส่ลิงก์เดียว: แอปตรวจเองว่าเป็นคลิป รูป อัลบั้ม หรือสตอรี่ แล้วโชว์เป็นสไลด์ให้เลือก/ตัดช่วงได้ " +
+                            "• ใส่หลายลิงก์: ลงคิวโหลดทันที • สตอรี่ IG ต้องนำเข้า cookies.txt ก่อน",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
 
-            items(picks) { p ->
-                PickCard(p) { o ->
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { runCatching { Media.save(ctx, o) } }
-                        snack.showSnackbar(
-                            if (r.isSuccess) "บันทึกแล้ว → Download/GetIt/Images"
-                            else "โหลดไม่สำเร็จ: ${r.exceptionOrNull()?.message}".take(200),
-                        )
-                    }
-                }
-            }
             items(jobs.reversed(), key = { it.id }) { j -> JobCard(j) }
         }
     }
@@ -278,7 +272,7 @@ fun JobCard(j: Job) {
             if (j.state == State.RUNNING) {
                 LinearProgressIndicator(progress = { j.progress }, modifier = Modifier.fillMaxWidth())
             }
-            if (j.message.isNotBlank() && j.state != State.RUNNING) {
+            if (j.message.isNotBlank()) {
                 Text(j.message, style = MaterialTheme.typography.bodySmall)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -299,33 +293,4 @@ private fun stateLabel(s: State) = when (s) {
     State.DONE -> "เสร็จแล้ว"
     State.FAILED -> "ไม่สำเร็จ"
     State.CANCELED -> "ยกเลิก"
-}
-
-@Composable
-fun PickCard(item: Item, onSave: (Opt) -> Unit) {
-    var sel by remember { mutableStateOf(item.opts.first()) }
-    var open by remember { mutableStateOf(false) }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AsyncImage(
-                model = item.thumb,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-            )
-            Box {
-                OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(sel.label + "  ▾")
-                }
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    item.opts.forEach { o ->
-                        DropdownMenuItem(text = { Text(o.label) }, onClick = { sel = o; open = false })
-                    }
-                }
-            }
-            Button(onClick = { onSave(sel) }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (item.video) "ดาวน์โหลดวิดีโอ" else "ดาวน์โหลดภาพ")
-            }
-        }
-    }
 }

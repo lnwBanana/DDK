@@ -73,57 +73,16 @@ class DownloadService : Service() {
     private fun runJob(job: Job) {
         val base = getExternalFilesDir(null) ?: cacheDir
         val work = File(base, "work/${job.id}").apply { deleteRecursively(); mkdirs() }
-        val procId = "job-${job.id}"
         try {
-            val req = YoutubeDLRequest(job.url)
-            req.addOption("--no-playlist")
-            req.addOption("--no-mtime")
-            req.addOption("-o", "${work.absolutePath}/%(uploader|unknown)s - %(title).80s [%(id)s].%(ext)s")
-            val cookies = File(filesDir, "cookies.txt")
-            if (cookies.exists()) req.addOption("--cookies", cookies.absolutePath)
-            when (job.mode) {
-                Mode.VIDEO_BEST -> {
-                    req.addOption("-f", "bv*+ba/b")
-                    req.addOption("--merge-output-format", "mp4/mkv")
-                }
-                Mode.VIDEO_H264 -> {
-                    req.addOption("-S", "vcodec:h264,res,acodec:m4a")
-                    req.addOption("--merge-output-format", "mp4")
-                }
-                Mode.MP3 -> {
-                    req.addOption("-x")
-                    req.addOption("--audio-format", "mp3")
-                    req.addOption("--audio-quality", "0")
-                }
-                Mode.WAV -> {
-                    req.addOption("-x")
-                    req.addOption("--audio-format", "wav")
-                }
-            }
-            job.section?.let {
-                req.addOption("--download-sections", "*$it")
-                req.addOption("--force-keyframes-at-cuts")
-            }
-
-            YoutubeDL.getInstance().execute(req, procId) { progress, _, _ ->
-                val p = progress.coerceIn(0f, 100f) / 100f
-                if (Downloads.get(job.id)?.state == State.RUNNING) {
-                    Downloads.update(job.id) { it.copy(progress = p) }
-                    notifyProgress(job, p)
-                }
-            }
-
-            val files = work.listFiles()?.filter {
-                it.isFile && it.extension.lowercase() in MEDIA_EXT &&
-                    !Regex("\\.f\\d+\\.").containsMatchIn(it.name)
-            }.orEmpty()
-            if (files.isEmpty()) {
-                finish(job.id, State.FAILED, "ไม่พบไฟล์ที่โหลดได้\n" + hintFor(""))
+            Downloads.update(job.id) { it.copy(message = "ตรวจชนิดลิงก์…") }
+            // ตรวจเองว่าเป็นวิดีโอ / รูป / สตอรี่ → null = ให้ yt-dlp จัดการ
+            val d = job.direct
+            val items = if (d != null) {
+                listOf(Item(job.tag, d.url, listOf(d), job.isVideo, job.tag)) // เลือกไฟล์มาจากหน้าสไลด์แล้ว
             } else {
-                val names = files.map { saveToDownloads(it) }
-                doneCount++
-                finish(job.id, State.DONE, "✓ ${names.joinToString()}")
+                Media.resolve(this, job.url, job.mode)
             }
+            if (items != null) runDirect(job, items, work) else runYtDlp(job, work)
         } catch (e: Exception) {
             if (Downloads.get(job.id)?.state != State.CANCELED) {
                 finish(job.id, State.FAILED, (e.message ?: "โหลดไม่สำเร็จ").take(300) + "\n" + hintFor(e.message))
@@ -133,46 +92,96 @@ class DownloadService : Service() {
         }
     }
 
+    /** ทางที่ 1: ลิงก์วิดีโอทั่วไป (YouTube, TikTok วิดีโอ ฯลฯ) ผ่าน yt-dlp */
+    private fun runYtDlp(job: Job, work: File) {
+        val files = Ytdl.download(
+            this, job.url, job.mode, job.section, work,
+            "${work.absolutePath}/%(uploader|unknown)s - %(title).80s [%(id)s].%(ext)s", "job-${job.id}",
+        ) { p ->
+            if (Downloads.get(job.id)?.state == State.RUNNING) {
+                Downloads.update(job.id) { it.copy(progress = p) }
+                notifyProgress(job, p)
+            }
+        }
+        if (files.isEmpty()) {
+            finish(job.id, State.FAILED, "ไม่พบไฟล์ที่โหลดได้\n" + hintFor(""))
+        } else {
+            val names = files.map { Store.saveFile(this, it) }
+            doneCount++
+            finish(job.id, State.DONE, "✓ ${names.joinToString()}")
+        }
+    }
+
+    /**
+     * ทางที่ 2: ลิงก์ที่รู้รายการสื่อแล้ว (สตอรี่ IG, โพสต์/อัลบั้ม IG, โพสต์รูป TikTok)
+     * ตัดสินใจต่อรายการตามโหมด:
+     *  - อัตโนมัติ/h264 : วิดีโอ → โหลดคลิป (มีเสียง), รูป → โหลดรูปคมชัดสุด
+     *  - เฉพาะรูป       : วิดีโอ → เอาแค่ภาพปก, รูป → โหลดรูป
+     *  - MP3/WAV       : วิดีโอ → แยกเสียง, รูป → ข้าม
+     */
+    private fun runDirect(job: Job, items: List<Item>, work: File) {
+        val videos = items.count { it.video }
+        val summary = "พบ ${items.size} รายการ (วิดีโอ $videos, รูป ${items.size - videos})"
+        Downloads.update(job.id) { it.copy(message = summary) }
+
+        val audio = job.mode == Mode.MP3 || job.mode == Mode.WAV
+        var ok = 0
+        var skipped = 0
+        var failed = 0
+        var lastErr: String? = null
+
+        for ((i, item) in items.withIndex()) {
+            if (Downloads.get(job.id)?.state == State.CANCELED) break
+            val tag = item.tag.ifBlank { "item_${i + 1}" }
+            try {
+                when {
+                    job.mode == Mode.IMAGE_ONLY -> {
+                        val u = item.thumb.ifBlank { item.opts.firstOrNull()?.url.orEmpty() }
+                        if (u.isBlank()) skipped++ else { Media.save(this, Opt("img", u), tag); ok++ }
+                    }
+                    // วิดีโอ + (เสียงอย่างเดียว หรือ ตัดช่วง) → ส่ง URL ไฟล์ให้ yt-dlp+ffmpeg จัดการ
+                    item.video && (audio || job.section != null) -> {
+                        val sub = File(work, "$i").apply { mkdirs() }
+                        val files = Ytdl.download(
+                            this, item.opts.first().url, job.mode, job.section, sub,
+                            "${sub.absolutePath}/$tag.%(ext)s", "job-${job.id}",
+                        ) { }
+                        if (files.isEmpty()) error("แปลงไฟล์ไม่สำเร็จ")
+                        files.forEach { Store.saveFile(this, it) }
+                        ok++
+                    }
+                    audio -> skipped++ // รูปในโหมดเสียง
+                    else -> { Media.save(this, item.opts.first(), tag, item.video); ok++ }
+                }
+            } catch (e: Exception) {
+                if (Downloads.get(job.id)?.state == State.CANCELED) break
+                failed++
+                lastErr = e.message
+            }
+            val p = (i + 1).toFloat() / items.size
+            if (Downloads.get(job.id)?.state == State.RUNNING) {
+                Downloads.update(job.id) { it.copy(progress = p) }
+                notifyProgress(job, p)
+            }
+        }
+
+        if (Downloads.get(job.id)?.state == State.CANCELED) return
+        if (ok == 0) {
+            error(lastErr ?: "ไม่มีรายการที่ตรงกับโหมดที่เลือก ($summary) — ลองเปลี่ยนโหมดเป็น อัตโนมัติ")
+        }
+        doneCount++
+        val extra = buildString {
+            if (skipped > 0) append("  • ข้าม $skipped")
+            if (failed > 0) append("  • พลาด $failed")
+        }
+        finish(job.id, State.DONE, "✓ บันทึก $ok ไฟล์ → Download/GetIt$extra")
+    }
+
     private fun finish(id: Long, state: State, msg: String) {
         if (Downloads.get(id)?.state == State.CANCELED) return
         Downloads.update(id) {
             it.copy(state = state, message = msg, progress = if (state == State.DONE) 1f else it.progress)
         }
-    }
-
-    /** คัดลอกไฟล์เข้า Download/GetIt ผ่าน MediaStore (ไม่ต้องขอสิทธิ์ที่เก็บไฟล์) */
-    private fun saveToDownloads(file: File): String {
-        val mime = when (file.extension.lowercase()) {
-            "mp4" -> "video/mp4"
-            "mkv" -> "video/x-matroska"
-            "webm" -> "video/webm"
-            "mov" -> "video/quicktime"
-            "mp3" -> "audio/mpeg"
-            "wav" -> "audio/x-wav"
-            "m4a" -> "audio/mp4"
-            "opus" -> "audio/ogg"
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            else -> "application/octet-stream"
-        }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GetIt")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("สร้างไฟล์ในโฟลเดอร์ดาวน์โหลดไม่ได้")
-        resolver.openOutputStream(uri)!!.use { out ->
-            file.inputStream().use { it.copyTo(out) }
-        }
-        values.clear()
-        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return file.name
     }
 
     // ------------------------------------------------------------ notifications
