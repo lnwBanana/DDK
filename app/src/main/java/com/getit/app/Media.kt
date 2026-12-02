@@ -209,19 +209,33 @@ object Media {
         )
         if (mobile) headers["User-Agent"] = IG_MOBILE_UA else headers["X-Requested-With"] = "XMLHttpRequest"
         try {
-            return get(url, headers, follow = false)
+            return igJsonOnly(get(url, headers, follow = false))
         } catch (e: IllegalStateException) {
             if (e.message?.contains("429") != true) throw e
         }
         // โดน 429: รอสั้น ๆ แล้วลองอีกครั้งเดียว ถ้ายังโดนอีก พักการเรียก host นี้ 10 นาที
         Thread.sleep(3000)
         try {
-            return get(url, headers, follow = false)
+            return igJsonOnly(get(url, headers, follow = false))
         } catch (e: IllegalStateException) {
             if (e.message?.contains("429") == true) igBlocked[host] = System.currentTimeMillis() + 10 * 60_000L
             throw e
         }
     }
+
+    /** ถ้า IG ตอบเป็นหน้าเว็บ (HTML) แทนข้อมูล แปลว่าไม่ยอมรับ session → แจ้งชัด ๆ */
+    private fun igJsonOnly(body: String): String {
+        if (body.trimStart().startsWith("<")) {
+            error("Instagram ส่งหน้าเว็บ (หน้าล็อกอิน) กลับมาแทนข้อมูล — cookies น่าจะหมดอายุ/โดนออกจากระบบ")
+        }
+        return body
+    }
+
+    /** ชื่อบัญชีที่ cookies ล็อกอินอยู่ หรือ null ถ้า cookies ใช้ไม่ได้ */
+    private fun igWhoAmI(ck: String): String? = runCatching {
+        JSONObject(igGet("$IG_WEB/api/v1/accounts/current_user/?edit=true", ck))
+            .getJSONObject("user").getString("username")
+    }.getOrNull()
 
     /** หา user id เจ้าของสตอรี่จากเลข media ในลิงก์ (เบากว่า web_profile_info มาก) คืน null ถ้าหาไม่ได้ */
     private fun igUserIdFromMedia(ck: String, mediaId: String, base: String): String? = runCatching {
@@ -310,6 +324,16 @@ object Media {
             if (list == null) {
                 val a = web.exceptionOrNull()?.message.orEmpty()
                 val b = mob.exceptionOrNull()?.message.orEmpty()
+                val limited = a.contains("429") || b.contains("429") || a.contains("จำกัดความถี่") || b.contains("จำกัดความถี่")
+                if (!limited) {
+                    // ตรวจว่า cookies ล็อกอินได้จริงไหม เพื่อบอกสาเหตุให้ตรง
+                    val me = igWhoAmI(ck)
+                    if (me == null) {
+                        error("cookies ใช้ไม่ได้ (Instagram ไม่ยอมรับ session นี้) — ส่งออก cookies.txt ใหม่หลังล็อกอิน และอย่ากดออกจากระบบหลังส่งออก\n[เว็บ: $a]\n[แอป: $b]")
+                    } else {
+                        error("cookies ล็อกอินได้ (@$me) แต่ไม่เจอสตอรี่ของ @$who — เช็กว่าสตอรี่ยังไม่เกิน 24 ชม. และลิงก์ถูกต้อง\n[เว็บ: $a]\n[แอป: $b]")
+                    }
+                }
                 error(if (a == b || b.isEmpty()) a else "$a\n(ลองทางแอปมือถือแล้วก็ไม่ผ่าน: $b)")
             }
         }
