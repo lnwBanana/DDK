@@ -89,7 +89,7 @@ object Media {
         } catch (e: Exception) {
             val se = lastStoryError
             if (se != null && IG_STORY.containsMatchIn(url)) {
-                error("$se\n[yt-dlp ก็ไม่ผ่าน: ${Ytdl.cleanError(e.message).take(160)}]")
+                error("$se\n[yt-dlp ก็ไม่ผ่าน: ${Ytdl.cleanError(e.message).take(900)}]")
             } else {
                 throw e
             }

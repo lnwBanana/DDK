@@ -61,6 +61,8 @@ import java.io.File
 import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.ContentScale
 
 private val URL_RE = Regex("https?://\\S+")
@@ -119,6 +121,7 @@ fun Screen(shared: MutableState<String>) {
     var session by remember { mutableStateOf<Pair<String, Analysis>?>(null) }
     var analyzing by remember { mutableStateOf(false) }
     var showLogin by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = session != null) { session = null }
     BackHandler(enabled = showLogin) { showLogin = false }
@@ -147,6 +150,30 @@ fun Screen(shared: MutableState<String>) {
             }
             snack.showSnackbar(if (ok) "นำเข้า cookies.txt แล้ว\n" + Media.cookieReport(ctx) else "นำเข้าไม่สำเร็จ")
         }
+    }
+
+    errorText?.let { msg ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { errorText = null },
+            title = { Text("โหลดไม่สำเร็จ") },
+            text = {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        msg,
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("error", msg))
+                    errorText = null
+                }) { Text("คัดลอก") }
+            },
+            dismissButton = { TextButton(onClick = { errorText = null }) { Text("ปิด") } },
+        )
     }
 
     Scaffold(
@@ -268,7 +295,7 @@ fun Screen(shared: MutableState<String>) {
                                     r.onSuccess { session = urls[0] to it }
                                         .onFailure {
                                             val m = it.message ?: "ตรวจลิงก์ไม่สำเร็จ"
-                                            snack.showSnackbar((Ytdl.cleanError(m).take(200) + "\n" + hintFor(m)).take(320))
+                                            errorText = m + "\n\n" + hintFor(m)
                                         }
                                 }
                             }
